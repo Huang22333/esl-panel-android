@@ -243,7 +243,9 @@ public final class MainActivity extends Activity implements BleLink.Listener {
         LinearLayout labels=row();wide(l,labels);share(labels,text(name,13,INK,true));TextView value=text(lights[idx]+"%",13,tint,true);labels.addView(value);
         SeekBar seek=new SeekBar(this);seek.setContentDescription(name);seek.setMax(100);seek.setProgress(lights[idx]);
         seek.setProgressTintList(ColorStateList.valueOf(tint));seek.setThumbTintList(ColorStateList.valueOf(tint));
-        wide(l,seek);seek.setMinHeight(dp(36));seek.setEnabled(idle());seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+        l.addView(seek, lp(-1, dp(40)));
+        seek.setEnabled(idle());
+        seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
             public void onProgressChanged(SeekBar v,int p,boolean user){if(user){lights[idx]=p;value.setText(p+"%");}}
             public void onStartTrackingTouch(SeekBar v){} public void onStopTrackingTouch(SeekBar v){}
         });

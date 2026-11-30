@@ -43,6 +43,6 @@ if [[ -n "${ESL_SIGNING_KEYSTORE:-}" ]]; then
 else
   SIGN_OPTS=(--ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android)
 fi
-"$BT/apksigner" sign --ks "$KEY" "${SIGN_OPTS[@]}" --out build/ESL-Panel-v1.0.1.apk build/aligned.apk
-"$BT/apksigner" verify --verbose build/ESL-Panel-v1.0.1.apk
-"$BT/zipalign" -c -p 4 build/ESL-Panel-v1.0.1.apk
+"$BT/apksigner" sign --ks "$KEY" "${SIGN_OPTS[@]}" --out build/ESL-Panel-v1.0.2.apk build/aligned.apk
+"$BT/apksigner" verify --verbose build/ESL-Panel-v1.0.2.apk
+"$BT/zipalign" -c -p 4 build/ESL-Panel-v1.0.2.apk
