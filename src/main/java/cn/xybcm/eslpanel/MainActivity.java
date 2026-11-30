@@ -20,6 +20,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.OpenableColumns;
+import android.provider.Settings;
 import android.text.InputFilter;
 import android.text.InputType;
 import android.text.TextUtils;
@@ -36,7 +37,7 @@ public final class MainActivity extends Activity implements BleLink.Listener {
     private static final int PAPER=0xfff3f5ef, CARD=0xfffdfef9, INK=0xff192c23, DIM=0xff53665b,
             LINE=0xffdce4d7, FOREST=0xff17392b, GREEN=0xff24553c, LIME=0xffdaef98,
             SOFT=0xffe8f0e3, WHITE=0xfff7fff1, BAD=0xff9e302a;
-    private static final int PERMISSIONS=10, ENABLE_BT=11, PICK=12;
+    private static final int PERMISSIONS=10, ENABLE_BT=11, PICK=12, ENABLE_LOCATION=13;
     private final Handler ui=new Handler(Looper.getMainLooper());
     private final ExecutorService images=Executors.newSingleThreadExecutor();
     private BleLink ble;
@@ -255,14 +256,37 @@ public final class MainActivity extends Activity implements BleLink.Listener {
         BluetoothAdapter adapter=manager==null?null:manager.getAdapter();
         if(adapter==null){onError("此设备不支持蓝牙");return;}
         if(!adapter.isEnabled()){try{startActivityForResult(new Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE),ENABLE_BT);}catch(Exception e){onError("请在系统设置中打开蓝牙");}return;}
-        if(Build.VERSION.SDK_INT<31){LocationManager lm=(LocationManager)getSystemService(LOCATION_SERVICE);
-            if(lm!=null&&!(lm.isProviderEnabled(LocationManager.GPS_PROVIDER)||lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER))){onError("此 Android 版本扫描蓝牙需打开系统定位");return;}}
+        if (Build.VERSION.SDK_INT < 31 && !isSystemLocationEnabled()) {
+            onError("系统定位已关闭");
+            new AlertDialog.Builder(this)
+                    .setTitle("打开系统定位")
+                    .setMessage("位置权限已授权。此 Android 版本扫描蓝牙还需要打开系统定位开关。开启后返回即可继续扫描。")
+                    .setNegativeButton("取消", null)
+                    .setPositiveButton("打开定位设置", (dialog, which) -> {
+                        try {
+                            startActivityForResult(new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS), ENABLE_LOCATION);
+                        } catch (android.content.ActivityNotFoundException e) {
+                            onError("请在手机设置中打开系统定位，再重新扫描");
+                        }
+                    }).show();
+            return;
+        }
         if(action==1){scanning=true;link="正在扫描附近副屏（15 秒）";task="";refreshStatus();render(true);
             ui.removeCallbacks(scanDone);ui.postDelayed(scanDone,15_000);ble.scan();}
     }
+    private boolean isSystemLocationEnabled() {
+        LocationManager manager = (LocationManager) getSystemService(LOCATION_SERVICE);
+        if (manager == null) return false;
+        if (Build.VERSION.SDK_INT >= 28) return manager.isLocationEnabled();
+        return manager.isProviderEnabled(LocationManager.GPS_PROVIDER)
+                || manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER);
+    }
     @Override public void onRequestPermissionsResult(int request,String[] perms,int[] grants){
         super.onRequestPermissionsResult(request,perms,grants);if(request!=PERMISSIONS)return;
-        for(int g:grants)if(g!=PackageManager.PERMISSION_GRANTED){onError("请在系统设置中允许附近设备权限（旧版 Android 为定位权限）");return;}
+        for(int g:grants)if(g!=PackageManager.PERMISSION_GRANTED){
+            onError(Build.VERSION.SDK_INT >= 31 ? "请授予附近设备权限" : "请授予位置权限以扫描蓝牙设备");
+            return;
+        }
         if(grants.length>0)withBluetooth(pendingBt);
     }
     private void connect(BleLink.Device d){
@@ -329,6 +353,8 @@ public final class MainActivity extends Activity implements BleLink.Listener {
     @Override protected void onActivityResult(int req,int result,Intent data){
         super.onActivityResult(req,result,data);
         if(req==ENABLE_BT&&result==RESULT_OK)withBluetooth(pendingBt);
+        // 系统定位设置通常返回 RESULT_CANCELED，即使开关已打开。
+        if (req == ENABLE_LOCATION && isSystemLocationEnabled()) withBluetooth(1);
         if(req==PICK&&result==RESULT_OK&&data!=null&&data.getData()!=null){Uri uri=data.getData();previewFit=false;decode(uri,filename(uri));}
     }
     private String filename(Uri uri){
