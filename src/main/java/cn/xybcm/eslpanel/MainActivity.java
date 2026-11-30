@@ -18,7 +18,6 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.SystemClock;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.text.InputFilter;
@@ -37,7 +36,8 @@ public final class MainActivity extends Activity implements BleLink.Listener {
     private static final int PAPER=0xfff3f5ef, CARD=0xfffdfef9, INK=0xff192c23, DIM=0xff53665b,
             LINE=0xffdce4d7, FOREST=0xff17392b, GREEN=0xff24553c, LIME=0xffdaef98,
             SOFT=0xffe8f0e3, WHITE=0xfff7fff1, BAD=0xff9e302a;
-    private static final int PERMISSIONS=10, ENABLE_BT=11, PICK=12, ENABLE_LOCATION=13;
+    private static final int PERMISSIONS=10, ENABLE_BT=11, PICK=12, ENABLE_LOCATION=13, PICK_ELI=14, EXPORT=15;
+    private static final int WRITE_RGB=1, WRITE_BOOT=2, WRITE_ELI=3, RENAME=4, READ_ASSET=5;
     private final Handler ui=new Handler(Looper.getMainLooper());
     private final ExecutorService images=Executors.newSingleThreadExecutor();
     private BleLink ble;
@@ -47,8 +47,14 @@ public final class MainActivity extends Activity implements BleLink.Listener {
     private int page, progress=-1, persist, pendingBt, imageGeneration;
     private boolean busy, connecting, scanning, loading, gettingCode, submitting, closed, previewFit;
     private final Runnable scanDone=()->{scanning=false;if(info==null&&!connecting){link=devices.isEmpty()?"未发现设备，可以再扫一次":"扫描结束，选择一台设备连接";render(true);}};
-    private long codeStart;
     private short[] pixels, flashPixels;
+    private int legacyChoice, assetKind;
+    private boolean fileBusy;
+    private byte[] flashEli, exportData;
+    private String assetName, renameTo, lastAssetBoard;
+    private BleLink.Info eliTarget;
+    private int eliPickKind;
+    private Integer actualBoot;
     private Uri source;
     private Bitmap preview;
     private int bootMs=1500;
@@ -140,14 +146,14 @@ public final class MainActivity extends Activity implements BleLink.Listener {
         nav=row();pad(nav,14,5,14,7);wide(root,nav);updateTabs();
     }
     private void updateTabs(){
-        nav.removeAllViews();String[] captions={"连接","画面","设备"};
-        for(int n=0;n<3;n++){
+        nav.removeAllViews();String[] captions={"连接","画面","设备","资产"};
+        for(int n=0;n<captions.length;n++){
             final int p=n;LinearLayout item=col();item.setGravity(Gravity.CENTER);pad(item,2,6,2,5);
             item.setMinimumHeight(dp(57));item.setBackground(new RippleDrawable(ColorStateList.valueOf(0x24296843),round(page==p?SOFT:PAPER,16,0),round(Color.WHITE,16,0)));
             View glyph=new NavIcon(p,page==p?GREEN:DIM);item.addView(glyph,lp(dp(23),dp(23)));
             TextView label=text(captions[n],12,page==p?GREEN:DIM,page==p);label.setGravity(Gravity.CENTER);wide(item,label);
             item.setContentDescription(captions[n]);item.setSelected(page==p);item.setFocusable(true);item.setOnClickListener(v->showPage(p));
-            share(nav,item);if(n<2)gap(nav,6);
+            share(nav,item);if(n<captions.length-1)gap(nav,6);
         }
     }
     private final class NavIcon extends View{
@@ -158,6 +164,7 @@ public final class MainActivity extends Activity implements BleLink.Listener {
             ink.setColor(color);ink.setStyle(Paint.Style.STROKE);ink.setStrokeWidth(1.7f);ink.setStrokeCap(Paint.Cap.ROUND);ink.setStrokeJoin(Paint.Join.ROUND);
             if(type==0){canvas.drawLine(12,3,12,21,ink);Path p=new Path();p.moveTo(7,7);p.lineTo(16,16);p.lineTo(12,21);p.moveTo(7,17);p.lineTo(16,8);p.lineTo(12,3);canvas.drawPath(p,ink);}
             else if(type==1){canvas.drawRoundRect(3,5,21,19,3,3,ink);canvas.drawCircle(15.5f,9.5f,1.6f,ink);Path p=new Path();p.moveTo(4,16);p.lineTo(9,11);p.lineTo(14,17);p.lineTo(17,14);p.lineTo(20,17);canvas.drawPath(p,ink);}
+            else if(type==3){canvas.drawRoundRect(4,7,20,20,2,2,ink);canvas.drawRoundRect(3,4,21,8,1,1,ink);canvas.drawLine(10,12,14,12,ink);}
             else{canvas.drawLine(5,4,5,20,ink);canvas.drawLine(12,4,12,20,ink);canvas.drawLine(19,4,19,20,ink);ink.setStyle(Paint.Style.FILL);canvas.drawCircle(5,9,2.7f,ink);canvas.drawCircle(12,15,2.7f,ink);canvas.drawCircle(19,8,2.7f,ink);}
             canvas.restore();
         }
@@ -168,10 +175,10 @@ public final class MainActivity extends Activity implements BleLink.Listener {
         body.removeAllViews();deviceRows=null;scanButton=null;detachButton=null;
         badge.setText(info!=null?"● 已连接":connecting?"连接中":scanning?"扫描中":"未连接");
         badge.setTextColor(info!=null?FOREST:DIM);badge.setBackground(round(info!=null?LIME:SOFT,18,0));
-        if(page==0)connectionPage();else if(page==1)canvasPage();else controlsPage();
+        if(page==0)connectionPage();else if(page==1)canvasPage();else if(page==2)controlsPage();else assetsPage();
         scroll.post(()->scroll.scrollTo(0,y));
     }
-    private boolean idle(){return info!=null&&!busy&&persist==0;}
+    private boolean idle(){return info!=null&&!busy&&persist==0&&!fileBusy;}
     private void connectionPage(){
         LinearLayout hero=col();hero.setBackground(round(FOREST,25,0));pad(hero,18,17,18,18);wide(body,hero);
         LinearLayout top=row();wide(hero,top);share(top,micro("01  /  CONNECTION",LIME));top.addView(pill("BLE",0xff2d5141,WHITE));
@@ -180,7 +187,8 @@ public final class MainActivity extends Activity implements BleLink.Listener {
         wide(hero,hs);space(hero,12);
         LinearLayout tags=row();wide(hero,tags);tags.addView(pill("320 × 240",0xff2d5141,WHITE));gap(tags,7);
         tags.addView(pill(info==null?"DA14585":info.valueLimit+" B / 包",0xff2d5141,WHITE));
-        if(info!=null){space(hero,6);wide(hero,text(info.indexed4?"在线能力：原色 · 四色":info.rectangles?"在线能力：原色矩形":"在线能力：16×16 图块",12,0xffd1e4d4,false));}
+        if(info!=null){space(hero,6);wide(hero,text(info.indexed4?"在线能力：原色 · 四色":info.rectangles?"在线能力：原色矩形":"在线能力：16×16 图块",12,0xffd1e4d4,false));
+            wide(hero,text(info.protocolLabel,12,0xffd1e4d4,false));}
         space(body,14);LinearLayout c=card(body);cardHeading(c,"附近设备",link);
         LinearLayout actions=row();wide(c,actions);
         scanButton=button(scanning?"扫描中…":"扫描设备",true,!busy&&!connecting&&!scanning&&info==null,()->withBluetooth(1));share(actions,scanButton);gap(actions,8);
@@ -199,7 +207,7 @@ public final class MainActivity extends Activity implements BleLink.Listener {
         }
     }
     private void canvasPage(){
-        heading(body,"02  /  CANVAS","画面工作室","预览、投送，或保存到副屏的离线底图槽。");
+        heading(body,"02  /  CANVAS","画面工作室","预览和在线投送；写入 Flash 请使用「资产」页。");
         LinearLayout c=card(body);LinearLayout top=row();wide(c,top);TextView n=text(imageName,16,INK,true);
         n.setMaxLines(1);n.setEllipsize(TextUtils.TruncateAt.END);share(top,n);gap(top,6);top.addView(pill("320 × 240",SOFT,GREEN));space(c,10);
         ImageView image=new ImageView(this){@Override protected void onMeasure(int w,int h){int width=View.MeasureSpec.getSize(w);super.onMeasure(w,View.MeasureSpec.makeMeasureSpec(width*3/4,View.MeasureSpec.EXACTLY));}};
@@ -213,28 +221,98 @@ public final class MainActivity extends Activity implements BleLink.Listener {
         share(actions,button("投送原色",true,ready,()->startTask("准备投送原色…",()->ble.sendImage(pixels,false))));gap(actions,8);
         share(actions,button("投送四色",false,ready&&info.indexed4,()->startTask("准备投送四色…",()->ble.sendImage(pixels,true))));
         if(info!=null&&!info.indexed4){space(send,6);copy(send,"当前固件未报告四色能力。");}
-        space(body,12);LinearLayout off=card(body);cardHeading(off,"离线底图","重启后仍可显示。单槽写入会替换现有底图，需屏显验证码。");
-        wide(off,button("写入离线底图",false,ready,()->new AlertDialog.Builder(this).setTitle("覆盖现有离线底图？")
-                .setMessage("开始擦除后旧图不可恢复。请确认供电稳定并保持手机靠近副屏；中途断开可能只剩测试图。")
-                .setNegativeButton("取消",null).setPositiveButton("继续授权",(d,w)->{flashPixels=pixels;requestCode(1);}).show()));
+        space(body,12);wide(body,button("管理离线底图 →",false,true,()->showPage(3)));
     }
     private void controlsPage(){
-        heading(body,"03  /  HARDWARE","设备控制","调整灯光和开机行为，不影响保存在手机上的图片。");
+        heading(body,"03  /  HARDWARE","设备控制","调节灯光或清空当前画面，不改动 Flash。");
         LinearLayout c=card(body);cardHeading(c,"灯光调节","滑动后点应用；背光 70–100 为同一实际亮度档。");
         slider(c,"屏幕背光",0,GREEN);slider(c,"红色通道",1,0xffaa453b);slider(c,"绿色通道",2,0xff366e44);slider(c,"蓝色通道",3,0xff3b6599);
         space(c,7);wide(c,button("应用灯光",true,idle(),()->startTask("正在应用灯光…",()->ble.updateLights(lights[0],lights[1],lights[2],lights[3]))));
-        space(body,12);LinearLayout d=card(body);cardHeading(d,"开机介绍图","设置停留时间（0–10000 ms），0 跳过。需授权，重启生效，固件不支持回读现值。");
-        LinearLayout timer=row();wide(d,timer);EditText time=field(Integer.toString(bootMs),5);time.setHint("1500");time.setContentDescription("停留时间，毫秒");
-        share(timer,time);gap(timer,8);timer.addView(text("ms",14,DIM,true));gap(timer,12);
-        timer.addView(button("保存时长",false,idle(),()->{
-            try{int v=Integer.parseInt(time.getText().toString());if(v<0||v>10000)throw new NumberFormatException();bootMs=v;}
-            catch(NumberFormatException e){time.setError("请输入 0–10000");return;}
-            ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(time.getWindowToken(),0);
-            requestCode(2);
-        }));space(body,12);LinearLayout e=card(body);cardHeading(e,"清空当前画面","填黑屏幕，不会删除 Flash 中的离线底图。");
+        space(body,12);LinearLayout e=card(body);cardHeading(e,"清空当前画面","填黑屏幕，不会删除 Flash 中的离线底图。");
         wide(e,button("清屏",false,idle(),()->new AlertDialog.Builder(this).setTitle("清空当前画面？")
                 .setNegativeButton("取消",null).setPositiveButton("清屏",(a,b)->startTask("正在清屏…",()->ble.clear())).show()));
     }
+    private boolean assetSessionReady(){return idle()&&(info.legacyMode?legacyChoice!=0:info.assets);}
+    private boolean usesRgb(){return info.legacyMode?legacyChoice==1:info.rgbAssets;}
+    private void assetsPage(){
+        heading(body,"04  /  ASSETS","资产管理","管理保存在副屏中的图片和设置。每项操作需要屏显验证码。");
+        LinearLayout version=card(body);
+        cardHeading(version,"固件能力",info==null?"连接副屏后检测当前固件版本。":info.protocolLabel+"  ·  "+info.boardId);
+        if(info!=null&&info.legacyMode){
+            copy(version,"老板未提供资产能力。请按烧录的固件选择；此选择不跨连接保留。未确认时只做在线操作。");
+            space(version,8);LinearLayout modes=row();wide(version,modes);
+            share(modes,button("RGB565 / 四位码",legacyChoice==1,idle(),()->{legacyChoice=1;render(true);}));gap(modes,7);
+            share(modes,button("ELI1 / 十六位码",legacyChoice==2,idle(),()->{legacyChoice=2;render(true);}));
+        }
+        if(info==null||!info.assets&&!info.legacyMode||info.legacyMode&&legacyChoice==0){
+            if(lastAssetBoard!=null){space(version,8);copy(version,"最近回读  ·  "+lastAssetBoard
+                    +(actualBoot!=null?"  ·  "+actualBoot+" ms":"")+(assetName!=null?"  ·  "+assetName:""));}return;
+        }
+        boolean ready=assetSessionReady(), rgb=usesRgb();
+        boolean writeOffline=info.canWriteOffline||info.legacyMode;
+        if(writeOffline||info.canReadOffline){
+            space(body,12);LinearLayout offline=card(body);
+            cardHeading(offline,"离线底图",rgb?"RGB565 · 使用画面工作室当前预览。":"ELI1 · 导入已打包的 320 × 240 .eli 文件。");
+            if(writeOffline)wide(offline,button(rgb?"写入当前画面":"导入 .eli 并写入",true,ready&&(!rgb||!loading&&pixels!=null),()->{
+                if(rgb)confirmPicture(1,null);else pickEli(1);
+            }));
+            if(info.canReadOffline){space(offline,7);wide(offline,button("回读并导出底图",false,ready,()->readAsset(1)));}
+        }
+        if(info.canSplash||info.canReadSplash){
+            space(body,12);LinearLayout splash=card(body);
+            cardHeading(splash,"开机介绍图","ELI1 · 与离线底图分开存储，重启后显示。");
+            if(info.canSplash)wide(splash,button("导入 .eli 并写入",true,ready,()->pickEli(3)));
+            if(info.canReadSplash){space(splash,7);wide(splash,button("回读并导出开机图",false,ready,()->readAsset(3)));}
+        }
+        if(info.canWriteBoot||info.canReadBoot){
+            space(body,12);LinearLayout boot=card(body);
+            cardHeading(boot,"开机停留时间",actualBoot!=null?"最近回读："+actualBoot+" ms；0 表示跳过。":"范围 0–10000 ms，0 表示跳过开机图，重启生效。");
+            if(info.canWriteBoot){
+                LinearLayout timer=row();wide(boot,timer);EditText time=field(Integer.toString(bootMs),5);time.setContentDescription("停留时间，毫秒");
+                share(timer,time);gap(timer,8);timer.addView(text("ms",14,DIM,true));gap(timer,12);
+                timer.addView(button("保存时长",false,ready,()->{
+                    try{int v=Integer.parseInt(time.getText().toString());if(v<0||v>10000)throw new NumberFormatException();bootMs=v;}
+                    catch(NumberFormatException e){time.setError("请输入 0–10000");return;}
+                    ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(time.getWindowToken(),0);
+                    requestCode(WRITE_BOOT);
+                }));
+            }
+            if(info.canReadBoot){space(boot,7);wide(boot,button("回读板上时长",false,ready,()->readAsset(2)));}
+        }
+        if(info.canRename||info.canReadName){
+            space(body,12);LinearLayout name=card(body);
+            cardHeading(name,"蓝牙广播名",assetName!=null?"最近回读："+assetName:"改名后重新广播生效，不改变板 ID 或服务 UUID。");
+            if(info.canRename)wide(name,button("修改广播名",true,ready,this::showRename));
+            if(info.canReadName){space(name,7);wide(name,button("回读板上广播名",false,ready,()->readAsset(4)));}
+        }
+        space(body,12);copy(body,"开始擦除图片后旧图不可恢复。写入时请保持供电和连接稳定。");
+    }
+    private void showRename(){
+        EditText edit=field(assetName==null?info.name:assetName,19);
+        edit.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        LinearLayout layout=col();pad(layout,22,4,22,10);copy(layout,"1–19 个可打印 ASCII 字符，不可有首尾空格。");space(layout,8);wide(layout,edit);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("修改蓝牙广播名").setView(layout)
+                .setNegativeButton("取消",null).setPositiveButton("继续授权",null).create();
+        dialog.show();dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            String value=edit.getText().toString();
+            try{AssetProtocol.name(value);}catch(IllegalArgumentException e){edit.setError("请输入有效的 ASCII 广播名");return;}
+            dialog.dismiss();renameTo=value;requestCode(RENAME);
+        });
+    }
+    private String pictureLabel(int kind){return kind==3?"开机介绍图":"离线底图";}
+    private void confirmPicture(int kind,byte[] eli){
+        if(!assetSessionReady())return;
+        BleLink.Info target=info;
+        String warning=kind==3?"中断时会回退到固件内置图。":"中断时可能只显示测试图。";
+        new AlertDialog.Builder(this).setTitle("覆盖"+pictureLabel(kind)+"？")
+                .setMessage("开始擦除后旧图不可恢复。"+warning+" 请保持供电和连接稳定。")
+                .setNegativeButton("取消",null).setPositiveButton("继续授权",(d,w)->{
+                    if(!assetSessionReady()||info!=target)return;
+                    assetKind=kind;flashEli=eli;flashPixels=eli==null?pixels:null;
+                    requestCode(eli==null?WRITE_RGB:WRITE_ELI);
+                }).show();
+    }
+    private void readAsset(int kind){assetKind=kind;requestCode(READ_ASSET);}
     private EditText field(String value,int max){
         EditText f=new EditText(this);f.setSingleLine();f.setTextSize(16);f.setTextColor(INK);f.setInputType(InputType.TYPE_CLASS_NUMBER);
         f.setFilters(new InputFilter[]{new InputFilter.LengthFilter(max)});f.setText(value);f.setMinHeight(dp(48));pad(f,14,4,14,4);f.setBackground(round(PAPER,13,LINE));return f;
@@ -296,7 +374,8 @@ public final class MainActivity extends Activity implements BleLink.Listener {
         scanning=false;ui.removeCallbacks(scanDone);connecting=true;link="正在连接…";task="";refreshStatus();render(true);ble.connect(d);
     }
     private void stopLink(){
-        if(submitting){new AlertDialog.Builder(this).setTitle("中止并断开？").setMessage("如果正在擦写离线底图，中止可能导致旧图丢失。")
+        if(submitting){new AlertDialog.Builder(this).setTitle("中止并断开？")
+                .setMessage(persist==WRITE_RGB||persist==WRITE_ELI?"如果已开始擦写图片，中止可能导致旧图丢失。":"当前操作尚未完成。")
                 .setNegativeButton("继续等待",null).setPositiveButton("中止",(d,w)->endLink()).show();return;}
         endLink();
     }
@@ -305,25 +384,37 @@ public final class MainActivity extends Activity implements BleLink.Listener {
         if(!idle())return;busy=true;progress=0;task=label;refreshStatus();render(true);r.run();
     }
     private void requestCode(int mode){
-        if(!idle())return;persist=mode;gettingCode=true;codeStart=SystemClock.elapsedRealtime();busy=true;progress=0;task="正在请求副屏显示验证码…";
-        refreshStatus();render(true);ble.requestCode();
+        if(!assetSessionReady())return;
+        persist=mode;gettingCode=true;busy=true;progress=0;task="正在请求副屏显示验证码…";
+        refreshStatus();render(true);ble.requestCode(legacyChoice==1);
     }
     private void showCode(){
         if(codeDialog!=null||persist==0||closed||info==null)return;
         LinearLayout layout=col();pad(layout,22,3,22,6);
-        copy(layout,"请查看板子屏幕，并在 90 秒内输入四位码。板 ID："+info.boardId);space(layout,10);
-        EditText edit=field("",4);edit.setHint("0000");edit.setContentDescription("四位屏显验证码");wide(layout,edit);
-        codeDialog=new AlertDialog.Builder(this).setTitle(persist==1?"授权写入底图":"授权保存时长").setView(layout)
-                .setNegativeButton("取消",(d,w)->endLink()).setPositiveButton("验证并写入",null).create();
+        boolean rgb=usesRgb();String format=rgb?"四位十进制码":"十六位十六进制码";
+        copy(layout,"请在 90 秒内输入板上显示的"+format+"。板 ID："+info.boardId);space(layout,10);
+        EditText edit=field("",rgb?4:16);
+        if(!rgb)edit.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        edit.setHint(rgb?"0000":"0000000000000000");edit.setContentDescription(format);wide(layout,edit);
+        codeDialog=new AlertDialog.Builder(this).setTitle(persist==READ_ASSET?"授权回读资产":"授权保存资产").setView(layout)
+                .setNegativeButton("取消",(d,w)->endLink()).setPositiveButton(persist==READ_ASSET?"验证并读取":"验证并写入",null).create();
         codeDialog.setOnCancelListener(d->endLink());codeDialog.show();
         codeDialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
-            String code=edit.getText().toString();if(!code.matches("[0-9]{4}")){edit.setError("请输入四位数字");return;}
+            String code=edit.getText().toString();
+            if(!code.matches(rgb?"[0-9]{4}":"[0-9a-fA-F]{16}")){edit.setError("请输入"+format);return;}
             codeDialog.dismiss();codeDialog=null;submitting=true;busy=true;progress=0;task="正在验证屏显码…";refreshStatus();render(true);
-            if(persist==1)ble.uploadOffline(code,flashPixels);else ble.setBootTime(code,bootMs);
+            switch(persist){
+                case WRITE_RGB: ble.uploadOffline(code,flashPixels);break;
+                case WRITE_BOOT: ble.setBootTime(code,bootMs);break;
+                case WRITE_ELI: ble.uploadEli(code,assetKind,flashEli);break;
+                case RENAME: ble.rename(code,renameTo);break;
+                case READ_ASSET: ble.readAssets(code,assetKind);break;
+                default: endLink();
+            }
         });
-        ui.postDelayed(()->{if(codeDialog!=null&&!submitting&&SystemClock.elapsedRealtime()-codeStart>=90_000){endLink();onError("已超过验证码等待时间，请重新连接");}},90_000);
     }
-    private void resetPersist(){persist=0;gettingCode=false;submitting=false;flashPixels=null;if(codeDialog!=null){codeDialog.dismiss();codeDialog=null;}}
+    private void resetPersist(){persist=0;gettingCode=false;submitting=false;flashPixels=null;flashEli=null;renameTo=null;
+        if(codeDialog!=null){codeDialog.dismiss();codeDialog=null;}}
     private void refreshStatus(){
         status.setVisibility(task.isEmpty()?View.GONE:View.VISIBLE);statusText.setText(task+(busy&&progress>=0?"   ·   "+progress+"%":""));
         bar.setVisibility(busy&&progress>=0?View.VISIBLE:View.GONE);bar.setProgress(Math.max(0,progress));
@@ -334,8 +425,12 @@ public final class MainActivity extends Activity implements BleLink.Listener {
     @Override public void onLink(String state,BleLink.Info value){
         if(closed)return;boolean becameReady=info==null&&value!=null;boolean wasReady=info!=null;info=value;link=state;
         connecting=value==null&&"正在连接".equals(state);
-        if(becameReady&&value.lights!=null)lights=value.lights.clone();
-        if(value==null&&wasReady){resetPersist();busy=false;progress=-1;}
+        if(becameReady){
+            legacyChoice=0;
+            if(value.lights!=null)lights=value.lights.clone();
+            if(!value.boardId.equals(lastAssetBoard)){actualBoot=null;assetName=null;lastAssetBoard=null;bootMs=1500;}
+        }
+        if(value==null&&wasReady){legacyChoice=0;resetPersist();busy=false;progress=-1;}
         refreshStatus();render(true);
     }
     @Override public void onTask(String message,int value){
@@ -347,6 +442,56 @@ public final class MainActivity extends Activity implements BleLink.Listener {
         busy=false;progress=-1;task=message;resetPersist();refreshStatus();render(true);
     }
 
+    @Override public void onAsset(int kind,byte[] payload){
+        if(closed)return;
+        if(kind==2||kind==4){
+            if(info!=null)lastAssetBoard=info.boardId;
+            if(kind==2){actualBoot=AssetProtocol.bootMs(payload);bootMs=actualBoot;}
+            else assetName=AssetProtocol.advertisingName(payload);
+            render(true);
+            return;
+        }
+        if(payload==null){
+            new AlertDialog.Builder(this).setTitle(pictureLabel(kind)).setMessage("板上没有可回读的图片。")
+                    .setPositiveButton("知道了",null).show();return;
+        }
+        exportData=payload;
+        Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/octet-stream");
+        intent.putExtra(Intent.EXTRA_TITLE,kind==3?"esl-splash.eli":payload.length==AssetProtocol.ELI_LENGTH?"esl-offline.eli":"esl-offline.rgb565");
+        try{startActivityForResult(intent,EXPORT);}catch(android.content.ActivityNotFoundException e){
+            exportData=null;Toast.makeText(this,"找不到系统文件保存器",Toast.LENGTH_LONG).show();
+        }
+    }
+    private void pickEli(int kind){
+        eliTarget=info;eliPickKind=kind;
+        Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+        try{startActivityForResult(intent,PICK_ELI);}catch(android.content.ActivityNotFoundException e){eliTarget=null;onError("找不到系统文件选择器");}
+    }
+    private void loadEli(Uri uri,BleLink.Info target,int kind){
+        if(target==null||target!=info||!assetSessionReady())return;
+        fileBusy=true;render(true);
+        images.submit(()->{
+            try{
+                byte[] payload=new byte[AssetProtocol.ELI_LENGTH];
+                try(DataInputStream in=new DataInputStream(getContentResolver().openInputStream(uri))){
+                    in.readFully(payload);if(in.read()!=-1)throw new IOException(".eli 长度必须为 38444 字节");
+                }catch(EOFException e){throw new IOException(".eli 长度必须为 38444 字节");}
+                AssetProtocol.validateEli(payload);
+                ui.post(()->{if(closed)return;fileBusy=false;render(true);if(info==target)confirmPicture(kind,payload);});
+            }catch(Exception e){ui.post(()->{if(closed)return;fileBusy=false;render(true);
+                new AlertDialog.Builder(this).setTitle("ELI1 文件无效").setMessage(e.getMessage()).setPositiveButton("知道了",null).show();});}
+        });
+    }
+    private void writeExport(Uri uri,byte[] payload){
+        if(payload==null){Toast.makeText(this,"请重新回读后导出",Toast.LENGTH_LONG).show();return;}
+        images.submit(()->{
+            String message;
+            try(OutputStream out=getContentResolver().openOutputStream(uri,"wt")){
+                if(out==null)throw new IOException();out.write(payload);message="文件已导出";
+            }catch(Exception e){message="导出失败，请重新回读后再试";}
+            final String result=message;ui.post(()->{if(!closed)Toast.makeText(this,result,Toast.LENGTH_LONG).show();});
+        });
+    }
     private void pickImage(){
         Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT);intent.addCategory(Intent.CATEGORY_OPENABLE);intent.setType("*/*");
         intent.putExtra(Intent.EXTRA_MIME_TYPES,new String[]{"image/*","application/octet-stream"});
@@ -358,6 +503,10 @@ public final class MainActivity extends Activity implements BleLink.Listener {
         // 系统定位设置通常返回 RESULT_CANCELED，即使开关已打开。
         if (req == ENABLE_LOCATION && isSystemLocationEnabled()) withBluetooth(1);
         if(req==PICK&&result==RESULT_OK&&data!=null&&data.getData()!=null){Uri uri=data.getData();previewFit=false;decode(uri,filename(uri));}
+        if(req==PICK_ELI){BleLink.Info target=eliTarget;eliTarget=null;
+            if(result==RESULT_OK&&data!=null&&data.getData()!=null)loadEli(data.getData(),target,eliPickKind);}
+        if(req==EXPORT){byte[] payload=exportData;exportData=null;
+            if(result==RESULT_OK&&data!=null&&data.getData()!=null)writeExport(data.getData(),payload);}
     }
     private String filename(Uri uri){
         try(Cursor c=getContentResolver().query(uri,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)){

@@ -41,6 +41,7 @@ public final class BleLink {
         void onLink(String state, Info info);
         void onTask(String message, int progress);
         void onError(String message);
+        void onAsset(int kind, byte[] payload);
     }
 
     public static final class Device {
@@ -59,9 +60,13 @@ public final class BleLink {
         public final int valueLimit, rectLimit;
         public final boolean indexed4, rectangles;
         public final int[] lights;
+        public final boolean assets, legacyMode, rgbAssets, canReadOffline, canReadBoot,
+                canRename, canReadName, canWriteBoot, canSplash, canWriteOffline, canReadSplash;
+        public final String protocolLabel;
 
         private Info(String boardId, String name, int valueLimit, int rectLimit,
-                     boolean indexed4, boolean rectangles, int[] lights) {
+                     boolean indexed4, boolean rectangles, int[] lights, String protocolLabel,
+                     boolean assets, boolean legacyMode, int flags, boolean knownOffline) {
             this.boardId = boardId;
             this.name = name;
             this.valueLimit = valueLimit;
@@ -69,6 +74,19 @@ public final class BleLink {
             this.indexed4 = indexed4;
             this.rectangles = rectangles;
             this.lights = lights == null ? null : lights.clone();
+            this.protocolLabel = protocolLabel;
+            this.assets = assets;
+            this.legacyMode = legacyMode;
+            rgbAssets = assets && (flags & AssetProtocol.RGB) != 0;
+            boolean readback = assets && (flags & AssetProtocol.READBACK) != 0;
+            canWriteOffline = assets && knownOffline;
+            canReadOffline = readback && knownOffline;
+            canReadBoot = readback && (flags & AssetProtocol.READ_BOOT) != 0;
+            canRename = assets && (flags & AssetProtocol.RENAME) != 0;
+            canReadName = readback && canRename;
+            canWriteBoot = assets;
+            canSplash = rgbAssets && (flags & AssetProtocol.SPLASH) != 0;
+            canReadSplash = readback && canSplash;
         }
     }
 
@@ -82,6 +100,8 @@ public final class BleLink {
     private static final UUID ASSET = uuid("0004");
     private static final UUID CONTROL = uuid("0005");
     private static final UUID RECT = uuid("0006");
+    private static final UUID ASSET_READ = uuid("0007");
+    private static final UUID ASSET_VERSION = uuid("0008");
     private static final UUID CCCD = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb");
     private static final int WIDTH = 320, HEIGHT = 240, TILES = 300;
     private static final int DEFAULT_VALUE_LIMIT = 20, MAX_VALUE_LIMIT = 244;
@@ -103,12 +123,14 @@ public final class BleLink {
         final Completion done;
         final Runnable timeout;
 
-        Pending(Kind kind, Object target, String label, Completion done) {
+        Pending(Kind kind, Object target, String label, Completion done, Runnable onTimeout) {
             this.kind = kind;
             this.target = target;
             this.done = done;
             timeout = () -> {
-                if (pending == this) failLink(label + "超时，连接已结束");
+                if (pending != this) return;
+                if (onTimeout == null) failLink(label + "超时，连接已结束");
+                else runLinkStep(onTimeout);
             };
         }
     }
@@ -130,8 +152,9 @@ public final class BleLink {
     private State state = State.DISCONNECTED;
     private Device device;
     private Info info;
-    private BluetoothGattCharacteristic statusChar, tileChar, rectChar, controlChar, assetChar;
-    private String boardId;
+    private BluetoothGattCharacteristic statusChar, tileChar, rectChar, controlChar, assetChar, assetReadChar, versionChar;
+    private String boardId, onlineOnlyLabel;
+    private boolean sessionRgbAssets;
     private int valueLimit, rectLimit;
     private boolean indexed4;
     private int[] initialLights;
@@ -262,6 +285,10 @@ public final class BleLink {
     }
 
     private void startConnection(Device selected) {
+        startConnection(selected, null);
+    }
+
+    private void startConnection(Device selected, String onlineOnlyReason) {
         if (state != State.DISCONNECTED && state != State.READY) {
             error("请结束当前操作后再连接设备");
             return;
@@ -274,6 +301,7 @@ public final class BleLink {
         if (gatt != null && selected.address.equals(device.address)) return;
         if (gatt != null) releaseGatt();
         device = selected;
+        onlineOnlyLabel = onlineOnlyReason;
         state = State.CONNECTING;
         valueLimit = DEFAULT_VALUE_LIMIT;
         rectLimit = 0;
@@ -313,6 +341,8 @@ public final class BleLink {
             rectChar = writable(service.getCharacteristic(RECT));
             controlChar = writable(service.getCharacteristic(CONTROL));
             assetChar = writable(service.getCharacteristic(ASSET));
+            assetReadChar = service.getCharacteristic(ASSET_READ);
+            versionChar = service.getCharacteristic(ASSET_VERSION);
             read(statusChar, "读取板 ID", (readStatus, ignored, data) -> {
                 PanelProtocol.Status parsed = readStatus == BluetoothGatt.GATT_SUCCESS
                         ? PanelProtocol.status(data) : null;
@@ -398,10 +428,7 @@ public final class BleLink {
                 failLink("订阅状态通知失败" + gattStatus(status));
                 return;
             }
-            boolean rectangles = rectChar != null && (rectLimit >= WIDTH * 2 || indexed4);
-            info = new Info(boardId, device.name, valueLimit, rectLimit, indexed4, rectangles, initialLights);
-            state = State.READY;
-            link("已就绪", info);
+            probeAssets();
         });
         boolean started;
         if (Build.VERSION.SDK_INT >= 33) {
@@ -414,9 +441,109 @@ public final class BleLink {
         if (!started) complete(gatt, Kind.DESCRIPTOR, descriptor, BluetoothGatt.GATT_FAILURE, 0, null);
     }
 
+    private void probeAssets() {
+        if (onlineOnlyLabel != null) {
+            readyWithoutAssets(onlineOnlyLabel);
+        } else if (versionChar != null) {
+            probeRead(versionChar, "0008", data -> {
+                AssetProtocol.Caps caps = AssetProtocol.version(data);
+                if (caps == null) throw new IllegalArgumentException("能力数据格式无效");
+                String label = "资产协议 v" + caps.major + "." + caps.minor + "（构建 " + caps.build + "）";
+                if (caps.major != 1) {
+                    readyWithoutAssets(label + "：主版本不受支持");
+                } else if (assetChar == null) {
+                    readyWithoutAssets(label + "：无可写资产特征");
+                } else if ((caps.flags & (AssetProtocol.RGB | AssetProtocol.SPLASH | AssetProtocol.READBACK
+                        | AssetProtocol.RENAME | AssetProtocol.READ_BOOT)) == 0) {
+                    readyWithoutAssets(label + "：未声明已知资产功能");
+                } else if ((caps.flags & (AssetProtocol.RGB | AssetProtocol.SPLASH)) == AssetProtocol.SPLASH) {
+                    readyWithoutAssets(label + "：启动图能力缺少 RGB 模式");
+                } else if (assetReadChar != null) {
+                    // 校验实际的 0007 布局与鉴权模式，但功能仍以 0008 掩码为准。
+                    probeRead(assetReadChar, "0007", bytes -> {
+                        int legacy = AssetProtocol.legacyFlags(bytes);
+                        if (legacy < 0) throw new IllegalArgumentException("能力数据格式无效");
+                        if (((legacy ^ caps.flags) & AssetProtocol.RGB) != 0) {
+                            readyWithoutAssets(label + "：0007/0008 模式冲突");
+                        } else {
+                            ready(label, true, false, caps.flags, true);
+                        }
+                    });
+                } else if ((caps.flags & AssetProtocol.READBACK) != 0) {
+                    readyWithoutAssets(label + "：声明回读但缺少 0007");
+                } else if ((caps.flags & AssetProtocol.RGB) != 0) {
+                    ready(label, true, false, caps.flags, true);
+                } else {
+                    readyWithoutAssets(label + "：无法确认资产鉴权模式");
+                }
+            });
+        } else if (assetChar == null) {
+            readyWithoutAssets("设备不支持资产管理");
+        } else if (assetReadChar == null) {
+            ready("旧资产协议（需手动选择格式）", true, true, 0, false);
+        } else {
+            probeRead(assetReadChar, "0007", data -> {
+                int flags = AssetProtocol.legacyFlags(data);
+                if (flags < 0) throw new IllegalArgumentException("能力数据格式无效");
+                ready("兼容资产协议（0007）", true, false, flags, true);
+            });
+        }
+    }
+
+    private interface AssetValue { void accept(byte[] data); }
+
+    private void probeRead(BluetoothGattCharacteristic characteristic, String id, AssetValue decode) {
+        String label = "读取资产特征 " + id;
+        if (!supports(characteristic, BluetoothGattCharacteristic.PROPERTY_READ)) {
+            readyWithoutAssets(label + "失败：特征不可读");
+            return;
+        }
+        Completion done = (status, ignored, data) -> {
+            if (status != BluetoothGatt.GATT_SUCCESS) {
+                readyWithoutAssets(label + "失败" + gattStatus(status));
+                return;
+            }
+            try {
+                decode.accept(data);
+            } catch (IllegalArgumentException ex) {
+                readyWithoutAssets(label + "失败：" + describe(ex));
+            }
+        };
+        // 没有回调时 Android 仍可能保留 GATT busy。重建仅在线连接，
+        // 不重发读取、不切换到旧资产协议，并忽略原连接的迟到回调。
+        arm(Kind.READ, characteristic, label, GATT_TIMEOUT, done, () -> {
+            Device selected = device;
+            releaseGatt();
+            startConnection(selected, label + "超时（资产禁用）");
+        });
+        try {
+            if (!gatt.readCharacteristic(characteristic)) {
+                complete(gatt, Kind.READ, characteristic, BluetoothGatt.GATT_FAILURE, 0, null);
+            }
+        } catch (RuntimeException ex) {
+            complete(gatt, Kind.READ, characteristic, BluetoothGatt.GATT_FAILURE, 0, null);
+        }
+    }
+
+    private void readyWithoutAssets(String label) {
+        ready(label, false, false, 0, false);
+    }
+
+    private void ready(String label, boolean assets, boolean legacyMode, int flags, boolean knownOffline) {
+        boolean rectangles = rectChar != null && (rectLimit >= WIDTH * 2 || indexed4);
+        info = new Info(boardId, device.name, valueLimit, rectLimit, indexed4, rectangles, initialLights,
+                label, assets, legacyMode, flags, knownOffline);
+        state = State.READY;
+        link("已就绪", info);
+    }
+
     private void arm(Kind kind, Object target, String label, long timeout, Completion done) {
+        arm(kind, target, label, timeout, done, null);
+    }
+
+    private void arm(Kind kind, Object target, String label, long timeout, Completion done, Runnable onTimeout) {
         if (pending != null) throw new IllegalStateException("已有未完成的 GATT 操作");
-        pending = new Pending(kind, target, label, done);
+        pending = new Pending(kind, target, label, done, onTimeout);
         worker.postDelayed(pending.timeout, timeout);
     }
 
@@ -532,7 +659,9 @@ public final class BleLink {
         image = null;
         BluetoothGatt current = gatt;
         gatt = null;
-        statusChar = tileChar = rectChar = controlChar = assetChar = null;
+        statusChar = tileChar = rectChar = controlChar = assetChar = assetReadChar = versionChar = null;
+        onlineOnlyLabel = null;
+        sessionRgbAssets = false;
         info = null;
         device = null;
         boardId = null;
@@ -621,9 +750,14 @@ public final class BleLink {
         });
     }
 
-    public void requestCode() {
+    public void requestCode(boolean legacyRgb) {
         post(() -> {
             if (!readyFor(assetChar, "设备不支持屏显验证码")) return;
+            if (!info.assets) {
+                error(info.protocolLabel);
+                return;
+            }
+            sessionRgbAssets = info.legacyMode ? legacyRgb : info.rgbAssets;
             endScan();
             state = State.CODE_REQUEST;
             task("正在请求验证码", 0);
@@ -637,7 +771,8 @@ public final class BleLink {
                 codeTimeout = () -> { if (state == State.WAIT_CODE) failLink("验证码已过期"); };
                 worker.postDelayed(codeTimeout, Math.max(0, codeDeadline - SystemClock.elapsedRealtime()));
                 link("等待提交验证码", info);
-                task("请输入板上显示的四位验证码", -1);
+                task(sessionRgbAssets ? "请输入板上显示的四位数字验证码"
+                        : "请输入板上显示的十六位十六进制验证码", -1);
             }));
         });
     }
@@ -656,21 +791,114 @@ public final class BleLink {
                 error("离线图片须是 320×240 横屏 RGB565");
                 return;
             }
-            startPersistent(code, "离线底图", () -> PanelProtocol.offline(pixels, valueLimit),
-                    40 + (WIDTH * HEIGHT * 2 + valueLimit - 6) / (valueLimit - 5));
+            if (!sessionRgbAssets || (!info.canWriteOffline && !info.legacyMode)) {
+                error("该资产模式不支持写入 RGB565 离线底图");
+                return;
+            }
+            byte[] payload = new byte[pixels.length * 2];
+            for (int i = 0; i < pixels.length; i++) {
+                payload[i * 2] = (byte) (pixels[i] >>> 8);
+                payload[i * 2 + 1] = (byte) pixels[i];
+            }
+            startPersistent(code, "离线底图", () -> saveAsset(1, payload, "离线底图"));
+        });
+    }
+
+    public void uploadEli(String code, int kind, byte[] image) {
+        byte[] payload = image == null ? null : image.clone();
+        post(() -> {
+            if (!awaitingCode()) return;
+            boolean offline = kind == 1 && !sessionRgbAssets && (info.canWriteOffline || info.legacyMode);
+            if (!offline && !(kind == 3 && info.canSplash)) {
+                error("该资产模式不支持写入此 ELI1 图片");
+                return;
+            }
+            try {
+                AssetProtocol.validateEli(payload);
+            } catch (IllegalArgumentException ex) {
+                error("ELI1 图片格式或校验码无效");
+                return;
+            }
+            String label = assetLabel(kind);
+            startPersistent(code, label, () -> saveAsset(kind, payload, label));
         });
     }
 
     public void setBootTime(String code, int durationMs) {
         post(() -> {
             if (!awaitingCode()) return;
+            if (!info.canWriteBoot) {
+                error("设备不支持写入开机停留时间");
+                return;
+            }
             if (durationMs < 0 || durationMs > 10000) {
                 error("停留时间须在 0～10000 毫秒之间");
                 return;
             }
-            startPersistent(code, "开机停留时间", () -> PanelProtocol.boot(durationMs, valueLimit),
-                    3 + (22 + valueLimit - 4) / (valueLimit - 3));
+            String label = assetLabel(2);
+            startPersistent(code, label, () -> {
+                if (info.canReadBoot) {
+                    readAsset(2, current -> saveAsset(2, AssetProtocol.settings(durationMs, current), label));
+                } else {
+                    int total = AssetProtocol.writeCount(2, 22, valueLimit, sessionRgbAssets);
+                    writeAsset(PanelProtocol.boot(durationMs, valueLimit).iterator(), label, 0, total);
+                }
+            });
         });
+    }
+
+    public void rename(String code, String name) {
+        post(() -> {
+            if (!awaitingCode()) return;
+            if (!info.canRename) {
+                error("设备不支持修改广播名");
+                return;
+            }
+            byte[] packet;
+            try {
+                packet = AssetProtocol.name(name);
+            } catch (IllegalArgumentException ex) {
+                error("广播名须为 1～19 个可打印 ASCII 字符，首尾不能有空格");
+                return;
+            }
+            startPersistent(code, "广播名", () -> {
+                task("正在保存广播名", 0);
+                writeAssetCommand(packet, "修改广播名", () -> endLink("设置完成，已断开", "广播名已保存", null));
+            });
+        });
+    }
+
+    public void readAssets(String code, int kind) {
+        post(() -> {
+            if (!awaitingCode()) return;
+            boolean allowed;
+            switch (kind) {
+                case 1: allowed = info.canReadOffline; break;
+                case 2: allowed = info.canReadBoot; break;
+                case 3: allowed = info.canReadSplash; break;
+                case 4: allowed = info.canReadName; break;
+                default: allowed = false;
+            }
+            if (!allowed) {
+                error("设备不支持回读此资产");
+                return;
+            }
+            String label = assetLabel(kind);
+            startPersistent(code, label, () -> readAsset(kind, payload -> {
+                emit(() -> listener.onAsset(kind, payload));
+                endLink("读取完成，已断开", payload == null ? label + "不存在" : label + "已读取", null);
+            }));
+        });
+    }
+
+    private static String assetLabel(int kind) {
+        switch (kind) {
+            case 1: return "离线底图";
+            case 2: return "开机停留时间";
+            case 3: return "启动图";
+            case 4: return "广播名";
+            default: throw new IllegalArgumentException("未知资产类型");
+        }
     }
 
     private boolean awaitingCode() {
@@ -685,16 +913,12 @@ public final class BleLink {
         return true;
     }
 
-    // 独立接口兼容 API 23，无需 java.util.function。
-    private interface AssetPackets { Iterable<byte[]> get(); }
-
-    private void startPersistent(String code, String label, AssetPackets factory, int total) {
+    private void startPersistent(String code, String label, Runnable operation) {
         final byte[] auth;
         try {
-            if (code == null || !code.matches("[0-9]{4}")) throw new IllegalArgumentException("验证码须为四位数字");
-            auth = PanelProtocol.auth(code);
-        } catch (RuntimeException ex) {
-            error(describe(ex));
+            auth = AssetProtocol.auth(code, sessionRgbAssets);
+        } catch (IllegalArgumentException ex) {
+            error(sessionRgbAssets ? "验证码须为四位数字" : "验证码须为十六位十六进制字符");
             return;
         }
         clearCodeTimer();
@@ -706,8 +930,74 @@ public final class BleLink {
                 failLink(status == 0x08 ? "验证码错误或已过期" : "验证码提交失败" + gattStatus(status));
                 return;
             }
-            writeAsset(factory.get().iterator(), label, 0, total);
+            operation.run();
         }));
+    }
+
+    private void writeAssetCommand(byte[] packet, String action, Runnable next) {
+        write(assetChar, packet, action, (status, ignored, data) -> {
+            if (status == BluetoothGatt.GATT_SUCCESS) next.run();
+            else failLink(action + "失败" + gattStatus(status));
+        });
+    }
+
+    private void saveAsset(int kind, byte[] payload, String label) {
+        int total = AssetProtocol.writeCount(kind, payload.length, valueLimit, sessionRgbAssets);
+        Iterator<byte[]> packets = AssetProtocol.upload(kind, payload, valueLimit, sessionRgbAssets).iterator();
+        writeAsset(packets, label, 0, total);
+    }
+
+    private void readAsset(int kind, AssetValue done) {
+        String label = assetLabel(kind);
+        task("正在读取" + label, 0);
+        writeAssetCommand(AssetProtocol.select(kind), "选择" + label, () ->
+                readAssetValue("读取" + label + "元数据", data -> {
+                    AssetProtocol.Meta meta;
+                    try {
+                        meta = AssetProtocol.meta(data, kind, sessionRgbAssets);
+                    } catch (IllegalArgumentException ex) {
+                        failLink(label + "的元数据无效");
+                        return;
+                    }
+                    if (meta.length == 0) done.accept(null);
+                    else readAssetChunk(kind, label, meta, new byte[meta.length], 0, done);
+                }));
+    }
+
+    private void readAssetValue(String action, AssetValue done) {
+        // Android readCharacteristic 每次发送真实 ATT 请求，不取 characteristic 缓存。
+        read(assetReadChar, action, (status, ignored, data) -> {
+            if (status == BluetoothGatt.GATT_SUCCESS) done.accept(data);
+            else failLink(action + "失败" + gattStatus(status));
+        });
+    }
+
+    private void readAssetChunk(int kind, String label, AssetProtocol.Meta meta, byte[] payload,
+                                int offset, AssetValue done) {
+        int count = Math.min(MAX_VALUE_LIMIT, payload.length - offset);
+        String action = "读取" + label + "数据块";
+        writeAssetCommand(AssetProtocol.chunk(kind, offset, count), "请求" + label + "数据块", () ->
+                readAssetValue(action, block -> {
+                    if (block == null || block.length == 0 || block.length > count) {
+                        failLink(label + "的数据块长度无效（偏移 " + offset + "）");
+                        return;
+                    }
+                    System.arraycopy(block, 0, payload, offset, block.length);
+                    int next = offset + block.length;
+                    if (next < payload.length) {
+                        int progress = next * 100 / payload.length;
+                        if (progress != offset * 100 / payload.length) task("正在读取" + label, progress);
+                        readAssetChunk(kind, label, meta, payload, next, done);
+                    } else {
+                        try {
+                            AssetProtocol.validateRead(payload, meta, kind, sessionRgbAssets);
+                        } catch (IllegalArgumentException ex) {
+                            failLink(label + "的数据格式或 CRC32 校验失败");
+                            return;
+                        }
+                        done.accept(payload);
+                    }
+                }));
     }
 
     private void writeAsset(Iterator<byte[]> packets, String label, int sent, int total) {
