@@ -1033,8 +1033,10 @@ public final class BleLink {
             }
             state = State.ONLINE;
             task("正在发送图片", 0);
-            image = new ImageTransfer(pixels, target, rectangles ? Math.min(stripHeight, HEIGHT) : 0, useFourColors);
-            runLinkStep(image::startObject);
+            runLinkStep(() -> {
+                image = new ImageTransfer(pixels, target, rectangles ? Math.min(stripHeight, HEIGHT) : 0, useFourColors);
+                image.startObject();
+            });
         });
     }
 
@@ -1047,7 +1049,7 @@ public final class BleLink {
         final short[] pixels;
         final BluetoothGattCharacteristic target;
         final int stripHeight;
-        final boolean fourColors;
+        final PanelProtocol.IndexedImage indexedImage;
         final int total;
         int object, attempt, id, index, packet;
         List<byte[]> packets;
@@ -1059,7 +1061,7 @@ public final class BleLink {
             this.pixels = pixels;
             this.target = target;
             this.stripHeight = stripHeight;
-            this.fourColors = fourColors;
+            indexedImage = fourColors ? PanelProtocol.indexImage(pixels) : null;
             total = stripHeight == 0 ? TILES : (HEIGHT + stripHeight - 1) / stripHeight;
         }
 
@@ -1075,8 +1077,10 @@ public final class BleLink {
             } else {
                 index = 0xFFFF;
                 int y = object * stripHeight;
-                packets = PanelProtocol.rectangle(pixels, y, Math.min(stripHeight, HEIGHT - y),
-                        id, valueLimit, fourColors);
+                int height = Math.min(stripHeight, HEIGHT - y);
+                packets = indexedImage == null
+                        ? PanelProtocol.rectangle(pixels, y, height, id, valueLimit)
+                        : PanelProtocol.rectangle(indexedImage, y, height, id, valueLimit);
             }
             if (packets.isEmpty()) throw new IllegalStateException("像素分片为空");
             writePacket();

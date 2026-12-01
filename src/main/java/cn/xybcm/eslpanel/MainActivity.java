@@ -212,7 +212,7 @@ public final class MainActivity extends Activity implements BleLink.Listener {
         n.setMaxLines(1);n.setEllipsize(TextUtils.TruncateAt.END);share(top,n);gap(top,6);top.addView(pill("320 × 240",SOFT,GREEN));space(c,10);
         ImageView image=new ImageView(this){@Override protected void onMeasure(int w,int h){int width=View.MeasureSpec.getSize(w);super.onMeasure(w,View.MeasureSpec.makeMeasureSpec(width*3/4,View.MeasureSpec.EXACTLY));}};
         image.setImageBitmap(preview);image.setScaleType(ImageView.ScaleType.FIT_CENTER);image.setBackground(round(FOREST,13,0));image.setClipToOutline(true);
-        image.setContentDescription("原色画面预览");wide(c,image);space(c,8);copy(c,loading?"正在处理图片…":"原色预览 · 四色模式会按条带量化颜色");space(c,10);
+        image.setContentDescription("原色画面预览");wide(c,image);space(c,8);copy(c,loading?"正在处理图片…":"原色预览 · 四色模式使用全图统一调色板");space(c,10);
         LinearLayout inputs=row();wide(c,inputs);share(inputs,button("选择图片",false,!busy&&persist==0,this::pickImage));gap(inputs,7);
         share(inputs,button("示例画面",false,!busy&&persist==0,()->{loadDemo();render(true);}));
         if(source!=null){space(c,6);wide(c,button(previewFit?"适应留边 · 切换为填满":"填满裁切 · 切换为适应",false,!loading&&!busy&&persist==0,()->{previewFit=!previewFit;decode(source,imageName); }));}

@@ -55,7 +55,7 @@ public final class PanelProtocolTest {
         check(rgb.length == 153600, "original length");
         bytes("00 00 00 03 00 06 00 09", Arrays.copyOf(rgb, 8));
         check(be16(rgb, 640) == 401, "original orientation");
-        List<byte[]> packets = PanelProtocol.rectangle(image, 7, 2, 0x1234, 247, false);
+        List<byte[]> packets = PanelProtocol.rectangle(image, 7, 2, 0x1234, 247);
         bytes("A2 34 12 E7 00 00 00 02 00 40 01 00 00 00 00 7A 0B 73 13 0C 88 0A F7",
                 Arrays.copyOf(packets.get(0), 23));
         bytes("A1 34 12 E1 00", Arrays.copyOf(packets.get(1), 5));
@@ -64,20 +64,20 @@ public final class PanelProtocolTest {
             check(be16(nativeRgb, 4 * x) == 3 * x + 8 * 401, "raw bottom row");
             check(be16(nativeRgb, 4 * x + 2) == 3 * x + 7 * 401, "raw top row");
         }
-        packets = PanelProtocol.rectangle(image, 234, 6, 1, 20, false);
+        packets = PanelProtocol.rectangle(image, 234, 6, 1, 20);
         check(packets.get(0).length == 20 && le16(packets.get(0), 3) == 0, "raw edge");
         rectBody(packets, 1, 3840, 20);
     }
 
     private static void testIndexed() {
         short[] image = new short[W * H];
-        Arrays.fill(image, (short) 0x1234);
         int[] colors = {0xf800, 0x07e0, 0x001f, 0xffff};
+        for (int i = 0; i < image.length; i++) image[i] = (short) colors[i & 3];
         for (int x = 0; x < W; x++) {
             image[11 * W + x] = (short) colors[x & 3];
             image[12 * W + x] = (short) colors[(x + 1) & 3];
         }
-        List<byte[]> packets = PanelProtocol.rectangle(image, 11, 2, 0xbeef, 31, true);
+        List<byte[]> packets = PanelProtocol.rectangle(PanelProtocol.indexImage(image), 11, 2, 0xbeef, 31);
         bytes("A5 EF BE E3 00 00 00 02 00 40 01 00 00 00 00 2A B1 54 D8 F8 00 07 E0 00 1F FF FF 49 E3 49 E3",
                 packets.get(0));
         check(packets.size() == 7 && packets.get(6).length == 31, "exactly full rect fragments");
@@ -91,14 +91,17 @@ public final class PanelProtocolTest {
             image[13 * W + x] = (short) (0xf800 + (x < 316 ? 0 : x - 315));
         }
         short[] original = image.clone();
-        packets = PanelProtocol.rectangle(image, 13, 1, 1, 244, true);
-        body = rectBody(packets, 1, 88, 244);
-        for (int i = 0; i < 4; i++) {
-            check((be16(body, i * 2) & 0xffe0) == 0xf800, "strip-only quantization");
-        }
+        PanelProtocol.IndexedImage indexed = PanelProtocol.indexImage(image);
+        byte[] first = rectBody(PanelProtocol.rectangle(indexed, 0, 13, 1, 244), 1, 1048, 244);
+        byte[] second = rectBody(PanelProtocol.rectangle(indexed, 13, 1, 2, 20), 2, 88, 20);
+        check(Arrays.equals(Arrays.copyOf(first, 8), Arrays.copyOf(second, 8)), "global A5 palette");
+        // Red is shared across the strip boundary, while the neighboring colors are different.
+        check(indexedPixel(first, 3 * 13) == indexedPixel(second, 3), "same source color across strips");
+        check(Arrays.equals(second, rectBody(PanelProtocol.rectangle(indexed, 13, 1, 3, 244), 3, 88, 244)),
+                "A5 retry and packet size preserve quantized pixels");
         check(Arrays.equals(original, image), "quantization preserves original preview pixels");
         check(be16(PanelProtocol.rgbBytes(image), 2 * (13 * W + 319)) == 0xf804, "preview RGB565");
-        rectBody(PanelProtocol.rectangle(gradient(), 189, 51, 2, 244, true), 2, 4088, 244);
+        rectBody(PanelProtocol.rectangle(PanelProtocol.indexImage(gradient()), 189, 51, 2, 244), 2, 4088, 244);
     }
 
     private static void testTiles(short[] image) {
@@ -223,12 +226,13 @@ public final class PanelProtocolTest {
         invalid(() -> PanelProtocol.auth("４１２３"));
         invalid(() -> PanelProtocol.auth("+123"));
         invalid(() -> PanelProtocol.auth("42"));
-        invalid(() -> PanelProtocol.rectangle(image, 0, 7, 1, 244, false));
-        invalid(() -> PanelProtocol.rectangle(image, 0, 52, 1, 244, true));
-        invalid(() -> PanelProtocol.rectangle(image, 239, 2, 1, 244, true));
-        invalid(() -> PanelProtocol.rectangle(image, 0, 0, 1, 244, false));
-        invalid(() -> PanelProtocol.rectangle(image, 0, 1, 0, 244, false));
-        invalid(() -> PanelProtocol.rectangle(image, 0, 1, 1, 19, false));
+        invalid(() -> PanelProtocol.rectangle(image, 0, 7, 1, 244));
+        PanelProtocol.IndexedImage indexed = PanelProtocol.indexImage(image);
+        invalid(() -> PanelProtocol.rectangle(indexed, 0, 52, 1, 244));
+        invalid(() -> PanelProtocol.rectangle(indexed, 239, 2, 1, 244));
+        invalid(() -> PanelProtocol.rectangle(image, 0, 0, 1, 244));
+        invalid(() -> PanelProtocol.rectangle(image, 0, 1, 0, 244));
+        invalid(() -> PanelProtocol.rectangle(image, 0, 1, 1, 19));
         invalid(() -> PanelProtocol.tile(image, 300, 1, 244));
         invalid(() -> PanelProtocol.tile(image, 0, 65536, 244));
         invalid(() -> PanelProtocol.tile(image, 0, 1, 10));

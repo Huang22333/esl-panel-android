@@ -31,10 +31,18 @@ public final class PanelProtocol {
         return body;
     }
 
-    /** Encodes a full-width strip. A5 quantization applies only to the wire payload. */
-    public static List<byte[]> rectangle(short[] landscape, int y, int h, int id, int limit,
-                                         boolean fourColors) {
+    public static List<byte[]> rectangle(short[] landscape, int y, int h, int id, int limit) {
         checkImage(landscape);
+        return rectangle(landscape, null, y, h, id, limit);
+    }
+
+    public static List<byte[]> rectangle(IndexedImage image, int y, int h, int id, int limit) {
+        return rectangle(null, image, y, h, id, limit);
+    }
+
+    private static List<byte[]> rectangle(short[] landscape, IndexedImage indexed, int y, int h,
+                                          int id, int limit) {
+        boolean fourColors = indexed != null;
         checkId(id);
         int value = valueLimit(limit, RECT_HEADER + 1);
         if (y < 0 || h <= 0 || y > HEIGHT - h) {
@@ -46,7 +54,7 @@ public final class PanelProtocol {
             throw new IllegalArgumentException("Rectangle payload exceeds 4096 bytes");
         }
         int xNative = HEIGHT - y - h;
-        byte[] body = fourColors ? indexedStrip(landscape, y, h, size)
+        byte[] body = fourColors ? indexedStrip(indexed, y, h, size)
                 : nativeRgb(landscape, xNative, 0, h, WIDTH);
         int firstSize = Math.min(value - RECT_HEADER, body.length);
         byte[] first = new byte[RECT_HEADER + firstSize];
@@ -175,12 +183,24 @@ public final class PanelProtocol {
         return body;
     }
 
-    private static byte[] indexedStrip(short[] image, int y, int h, int size) {
+    public static final class IndexedImage {
+        private final int[] palette;
+        private final byte[] indices;
+
+        private IndexedImage(int[] palette, byte[] indices) {
+            this.palette = palette;
+            this.indices = indices;
+        }
+    }
+
+    /** Quantizes the full landscape image once before A5 rectangles are encoded. */
+    public static IndexedImage indexImage(short[] image) {
+        checkImage(image);
         int[] counts = new int[1 << 16];
-        int[] colors = new int[WIDTH * h];
+        int[] colors = new int[counts.length];
         int distinct = 0;
-        for (int i = y * WIDTH, end = (y + h) * WIDTH; i < end; i++) {
-            int color = image[i] & 0xffff;
+        for (short pixel : image) {
+            int color = pixel & 0xffff;
             if (counts[color]++ == 0) {
                 colors[distinct++] = color;
             }
@@ -193,27 +213,35 @@ public final class PanelProtocol {
         } else {
             quantize(colors, distinct, counts, palette);
         }
-        byte[] result = new byte[size];
-        for (int i = 0; i < palette.length; i++) {
-            putBe16(result, 2 * i, palette[i]);
-        }
         // Reuse the histogram as a color-to-index table, mapping each distinct color once.
         for (int i = 0; i < distinct; i++) {
             int color = colors[i] & 0xffff;
             counts[color] = nearest(color, palette);
         }
+        byte[] indices = new byte[PIXELS];
+        for (int i = 0; i < indices.length; i++) {
+            indices[i] = (byte) counts[image[i] & 0xffff];
+        }
+        return new IndexedImage(palette, indices);
+    }
+
+    private static byte[] indexedStrip(IndexedImage image, int y, int h, int size) {
+        byte[] result = new byte[size];
+        for (int i = 0; i < image.palette.length; i++) {
+            putBe16(result, 2 * i, image.palette[i]);
+        }
         int pixel = 0;
         for (int x = 0; x < WIDTH; x++) {
             int source = (y + h - 1) * WIDTH + x;
             for (int row = 0; row < h; row++, source -= WIDTH, pixel++) {
-                int index = counts[image[source] & 0xffff];
+                int index = image.indices[source];
                 result[8 + pixel / 4] |= (byte) (index << (6 - 2 * (pixel & 3)));
             }
         }
         return result;
     }
 
-    /** Weighted median cut over the strip's RGB565 histogram. */
+    /** Weighted median cut over the full image's RGB565 histogram. */
     private static void quantize(int[] colors, int distinct, int[] counts, int[] palette) {
         ColorBox[] boxes = new ColorBox[palette.length];
         boxes[0] = new ColorBox(colors, counts, 0, distinct);

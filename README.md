@@ -17,7 +17,7 @@
 
 - 接口基准：[上游《接口参考.md》](https://github.com/Huang22333/esl-panel-da14585/blob/93059712c6034ec2bbe38eb89f5c72b14d5e4fa6/docs/ble-ap/%E6%8E%A5%E5%8F%A3%E5%8F%82%E8%80%83.md)。
 - 发现目标服务，读取 `0003` 板 ID，启用 CCCD 通知；读取 `0005` 灯光及 `0006` 能力，协商 MTU。
-- 在线 A2 RGB565 和 A5 四色按条带发送，每条带有自己的四色调色板；无可用原色矩形能力时用 `0002` 图块。检查匹配的应用层确认，超时读回，新 ID 重发整对象；不是原子整帧更新。
+- 在线 A2 RGB565 和 A5 四色按条带发送，A5 先对整张图量化，各条带共用同一四色调色板；无可用原色矩形能力时用 `0002` 图块。检查匹配的应用层确认，超时读回，新 ID 重发整对象；不是原子整帧更新。
 - 资产以 `asset-management-v1.md` 为准：优先读 `0008`，按主版本和已知功能位启用操作，构建编号只显示。没有 `0008` 时回退 `0007`；两个特征都没有时只允许手选已知的原有资产格式，不启用新命令。能力格式异常、未知主版本或鉴权格式冲突时不写资产，原有在线功能不受影响。
 - `0004` 逐条带响应写入；图片分片不跨 256 字节页，不自动重试 Flash 事务。读取时按 `0007` 实际块长推进并校验 CRC。此 App 不兼容板端做 Central 的历史镜像，也不提供在线 A0/A3/A4 调试工具。
 
@@ -29,7 +29,7 @@ Linux 下准备 JDK 17、Android SDK Platform 35、Build Tools 35.0.1、`zip`，
 export JAVA_HOME=/path/to/jdk17
 export ANDROID_SDK_ROOT=/path/to/android-sdk
 bash build.sh test   # 固定字节向量、端序/坐标、CRC、分片边界、Flash 事务
-bash build.sh        # 输出 build/ESL-Panel-v1.1.0.apk，并校验签名和对齐
+bash build.sh        # 输出 build/ESL-Panel-v1.1.1.apk，并校验签名和对齐
 ```
 
 默认将新生成的调试密钥保存在 `.toolchain/debug.jks`，不随源码分发。用同一密钥构建才能覆盖安装已有的同包名版本。需要自备签名时，设置 `ESL_SIGNING_KEYSTORE`、`ESL_SIGNING_ALIAS`、`ESL_SIGNING_STOREPASS`，可选 `ESL_SIGNING_KEYPASS`。
