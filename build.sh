@@ -17,9 +17,10 @@ if [[ ! -f "$JAR" || ! -x "$BT/aapt2" ]] || ! command -v javac >/dev/null; then
 fi
 mkdir -p build/{classes,generated,dex,verification}
 if [[ "${1:-}" == test ]]; then
-  javac --release 8 -encoding UTF-8 -d build/verification src/main/java/cn/xybcm/eslpanel/{PanelProtocol,AssetProtocol}.java tests/*Test.java
+  javac --release 8 -encoding UTF-8 -d build/verification src/main/java/cn/xybcm/eslpanel/{PanelProtocol,AssetProtocol,ImageFormats}.java tests/*Test.java
   java -ea -cp build/verification cn.xybcm.eslpanel.PanelProtocolTest
   java -ea -cp build/verification AssetProtocolTest
+  java -ea -cp build/verification ImageFormatsTest
   exit 0
 fi
 "$BT/aapt2" compile --dir src/main/res -o build/res.zip
@@ -44,6 +45,6 @@ if [[ -n "${ESL_SIGNING_KEYSTORE:-}" ]]; then
 else
   SIGN_OPTS=(--ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android)
 fi
-"$BT/apksigner" sign --ks "$KEY" "${SIGN_OPTS[@]}" --out build/ESL-Panel-v1.1.1.apk build/aligned.apk
-"$BT/apksigner" verify --verbose build/ESL-Panel-v1.1.1.apk
-"$BT/zipalign" -c -p 4 build/ESL-Panel-v1.1.1.apk
+"$BT/apksigner" sign --ks "$KEY" "${SIGN_OPTS[@]}" --out build/ESL-Panel-v1.2.0.apk build/aligned.apk
+"$BT/apksigner" verify --verbose build/ESL-Panel-v1.2.0.apk
+"$BT/zipalign" -c -p 4 build/ESL-Panel-v1.2.0.apk

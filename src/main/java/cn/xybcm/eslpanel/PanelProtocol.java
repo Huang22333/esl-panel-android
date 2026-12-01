@@ -191,10 +191,26 @@ public final class PanelProtocol {
             this.palette = palette;
             this.indices = indices;
         }
+
+        int paletteColor(int index) {
+            return palette[index];
+        }
+
+        int pixelIndex(int pixel) {
+            return indices[pixel] & 0xff;
+        }
     }
 
     /** Quantizes the full landscape image once before A5 rectangles are encoded. */
     public static IndexedImage indexImage(short[] image) {
+        return indexImage(image, 4);
+    }
+
+    static IndexedImage indexImage16(short[] image) {
+        return indexImage(image, 16);
+    }
+
+    private static IndexedImage indexImage(short[] image, int paletteSize) {
         checkImage(image);
         int[] counts = new int[1 << 16];
         int[] colors = new int[counts.length];
@@ -206,7 +222,7 @@ public final class PanelProtocol {
             }
         }
 
-        int[] palette = new int[4];
+        int[] palette = new int[paletteSize];
         if (distinct <= palette.length) {
             System.arraycopy(colors, 0, palette, 0, distinct);
             Arrays.fill(palette, distinct, palette.length, palette[0]);

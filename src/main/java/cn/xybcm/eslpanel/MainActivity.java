@@ -36,7 +36,7 @@ public final class MainActivity extends Activity implements BleLink.Listener {
     private static final int PAPER=0xfff3f5ef, CARD=0xfffdfef9, INK=0xff192c23, DIM=0xff53665b,
             LINE=0xffdce4d7, FOREST=0xff17392b, GREEN=0xff24553c, LIME=0xffdaef98,
             SOFT=0xffe8f0e3, WHITE=0xfff7fff1, BAD=0xff9e302a;
-    private static final int PERMISSIONS=10, ENABLE_BT=11, PICK=12, ENABLE_LOCATION=13, PICK_ELI=14, EXPORT=15;
+    private static final int PERMISSIONS=10, ENABLE_BT=11, PICK=12, ENABLE_LOCATION=13, EXPORT=15;
     private static final int WRITE_RGB=1, WRITE_BOOT=2, WRITE_ELI=3, RENAME=4, READ_ASSET=5;
     private final Handler ui=new Handler(Looper.getMainLooper());
     private final ExecutorService images=Executors.newSingleThreadExecutor();
@@ -52,8 +52,8 @@ public final class MainActivity extends Activity implements BleLink.Listener {
     private boolean fileBusy;
     private byte[] flashEli, exportData;
     private String assetName, renameTo, lastAssetBoard;
-    private BleLink.Info eliTarget;
-    private int eliPickKind;
+    private boolean exportPng;
+    private byte[] sourceEli;
     private Integer actualBoot;
     private Uri source;
     private Bitmap preview;
@@ -207,7 +207,7 @@ public final class MainActivity extends Activity implements BleLink.Listener {
         }
     }
     private void canvasPage(){
-        heading(body,"02  /  CANVAS","画面工作室","预览和在线投送；写入 Flash 请使用「资产」页。");
+        heading(body,"02  /  CANVAS","画面工作室","可打开普通照片、.eli 或 .rgb565。写入板上图片请使用「资产」页。");
         LinearLayout c=card(body);LinearLayout top=row();wide(c,top);TextView n=text(imageName,16,INK,true);
         n.setMaxLines(1);n.setEllipsize(TextUtils.TruncateAt.END);share(top,n);gap(top,6);top.addView(pill("320 × 240",SOFT,GREEN));space(c,10);
         ImageView image=new ImageView(this){@Override protected void onMeasure(int w,int h){int width=View.MeasureSpec.getSize(w);super.onMeasure(w,View.MeasureSpec.makeMeasureSpec(width*3/4,View.MeasureSpec.EXACTLY));}};
@@ -215,7 +215,11 @@ public final class MainActivity extends Activity implements BleLink.Listener {
         image.setContentDescription("原色画面预览");wide(c,image);space(c,8);copy(c,loading?"正在处理图片…":"原色预览 · 四色模式使用全图统一调色板");space(c,10);
         LinearLayout inputs=row();wide(c,inputs);share(inputs,button("选择图片",false,!busy&&persist==0,this::pickImage));gap(inputs,7);
         share(inputs,button("示例画面",false,!busy&&persist==0,()->{loadDemo();render(true);}));
-        if(source!=null){space(c,6);wide(c,button(previewFit?"适应留边 · 切换为填满":"填满裁切 · 切换为适应",false,!loading&&!busy&&persist==0,()->{previewFit=!previewFit;decode(source,imageName); }));}
+        if(source!=null&&!isPanelImage(imageName)){
+            space(c,6);wide(c,button(previewFit?"适应留边 · 切换为填满":"填满裁切 · 切换为适应",false,!loading&&!busy&&persist==0,()->{previewFit=!previewFit;decode(source,imageName); }));
+        }
+        space(c,6);wide(c,button("保存当前画面为 PNG",false,!loading&&!busy&&persist==0&&pixels!=null,
+                ()->startExport(PanelProtocol.rgbBytes(pixels),"esl-image",true)));
         space(body,12);LinearLayout send=card(body);cardHeading(send,"在线投送","只更新当前画面，不写 Flash。在线条带逐块刷新。");
         LinearLayout actions=row();wide(send,actions);boolean ready=idle()&&!loading&&pixels!=null;
         share(actions,button("投送原色",true,ready,()->startTask("准备投送原色…",()->ble.sendImage(pixels,false))));gap(actions,8);
@@ -252,16 +256,16 @@ public final class MainActivity extends Activity implements BleLink.Listener {
         boolean writeOffline=info.canWriteOffline||info.legacyMode;
         if(writeOffline||info.canReadOffline){
             space(body,12);LinearLayout offline=card(body);
-            cardHeading(offline,"离线底图",rgb?"RGB565 · 使用画面工作室当前预览。":"ELI1 · 导入已打包的 320 × 240 .eli 文件。");
-            if(writeOffline)wide(offline,button(rgb?"写入当前画面":"导入 .eli 并写入",true,ready&&(!rgb||!loading&&pixels!=null),()->{
-                if(rgb)confirmPicture(1,null);else pickEli(1);
+            cardHeading(offline,"离线底图","使用画面工作室的当前预览，按固件要求自动转换为 "+(rgb?"RGB565。":"16 色 ELI1。"));
+            if(writeOffline)wide(offline,button("写入当前画面",true,ready&&!loading&&pixels!=null,()->{
+                if(rgb)confirmPicture(1,null);else prepareEli(1);
             }));
             if(info.canReadOffline){space(offline,7);wide(offline,button("回读并导出底图",false,ready,()->readAsset(1)));}
         }
         if(info.canSplash||info.canReadSplash){
             space(body,12);LinearLayout splash=card(body);
-            cardHeading(splash,"开机介绍图","ELI1 · 与离线底图分开存储，重启后显示。");
-            if(info.canSplash)wide(splash,button("导入 .eli 并写入",true,ready,()->pickEli(3)));
+            cardHeading(splash,"开机介绍图","将画面工作室的当前预览转为 16 色，与离线底图分开存储。");
+            if(info.canSplash)wide(splash,button("写入当前画面",true,ready&&!loading&&pixels!=null,()->prepareEli(3)));
             if(info.canReadSplash){space(splash,7);wide(splash,button("回读并导出开机图",false,ready,()->readAsset(3)));}
         }
         if(info.canWriteBoot||info.canReadBoot){
@@ -300,12 +304,17 @@ public final class MainActivity extends Activity implements BleLink.Listener {
         });
     }
     private String pictureLabel(int kind){return kind==3?"开机介绍图":"离线底图";}
-    private void confirmPicture(int kind,byte[] eli){
+    private void confirmPicture(int kind,byte[] eli){confirmPicture(kind,eli,preview);}
+    private void confirmPicture(int kind,byte[] eli,Bitmap outputPreview){
         if(!assetSessionReady())return;
         BleLink.Info target=info;
         String warning=kind==3?"中断时会回退到固件内置图。":"中断时可能只显示测试图。";
-        new AlertDialog.Builder(this).setTitle("覆盖"+pictureLabel(kind)+"？")
-                .setMessage("开始擦除后旧图不可恢复。"+warning+" 请保持供电和连接稳定。")
+        LinearLayout details=col();pad(details,24,6,24,10);
+        ImageView sample=new ImageView(this);sample.setImageBitmap(outputPreview);sample.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        sample.setContentDescription(eli==null?"RGB565 写入预览":"16 色 ELI1 写入预览");
+        details.addView(sample,lp(-1,dp(165)));space(details,8);
+        copy(details,(eli==null?"RGB565":"16 色 ELI1")+" · 开始擦除后旧图不可恢复。"+warning+" 请保持供电和连接稳定。");
+        new AlertDialog.Builder(this).setTitle("覆盖"+pictureLabel(kind)+"？").setView(details)
                 .setNegativeButton("取消",null).setPositiveButton("继续授权",(d,w)->{
                     if(!assetSessionReady()||info!=target)return;
                     assetKind=kind;flashEli=eli;flashPixels=eli==null?pixels:null;
@@ -455,46 +464,56 @@ public final class MainActivity extends Activity implements BleLink.Listener {
             new AlertDialog.Builder(this).setTitle(pictureLabel(kind)).setMessage("板上没有可回读的图片。")
                     .setPositiveButton("知道了",null).show();return;
         }
-        exportData=payload;
-        Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/octet-stream");
-        intent.putExtra(Intent.EXTRA_TITLE,kind==3?"esl-splash.eli":payload.length==AssetProtocol.ELI_LENGTH?"esl-offline.eli":"esl-offline.rgb565");
+        String stem=kind==3?"esl-splash":"esl-offline";
+        String raw=payload.length==AssetProtocol.ELI_LENGTH?"ELI1":"RGB565";
+        new AlertDialog.Builder(this).setTitle("导出"+pictureLabel(kind))
+                .setMessage("PNG 可在手机相册和图片软件中打开。原始格式可用于固件备份。")
+                .setPositiveButton("保存 PNG",(d,w)->startExport(payload,stem,true))
+                .setNeutralButton("原始 "+raw,(d,w)->startExport(payload,stem,false))
+                .setNegativeButton("取消",null).show();
+    }
+    private void startExport(byte[] payload,String stem,boolean png){
+        exportData=payload;exportPng=png;
+        Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType(png?"image/png":"application/octet-stream");
+        intent.putExtra(Intent.EXTRA_TITLE,stem+(png?".png":payload.length==AssetProtocol.ELI_LENGTH?".eli":".rgb565"));
         try{startActivityForResult(intent,EXPORT);}catch(android.content.ActivityNotFoundException e){
             exportData=null;Toast.makeText(this,"找不到系统文件保存器",Toast.LENGTH_LONG).show();
         }
     }
-    private void pickEli(int kind){
-        eliTarget=info;eliPickKind=kind;
-        Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
-        try{startActivityForResult(intent,PICK_ELI);}catch(android.content.ActivityNotFoundException e){eliTarget=null;onError("找不到系统文件选择器");}
-    }
-    private void loadEli(Uri uri,BleLink.Info target,int kind){
-        if(target==null||target!=info||!assetSessionReady())return;
-        fileBusy=true;render(true);
+    private void prepareEli(int kind){
+        if(!assetSessionReady()||pixels==null||loading)return;
+        BleLink.Info target=info;short[] input=pixels;byte[] original=sourceEli;
+        fileBusy=true;task="正在转换为 16 色 ELI1…";refreshStatus();render(true);
         images.submit(()->{
             try{
-                byte[] payload=new byte[AssetProtocol.ELI_LENGTH];
-                try(DataInputStream in=new DataInputStream(getContentResolver().openInputStream(uri))){
-                    in.readFully(payload);if(in.read()!=-1)throw new IOException(".eli 长度必须为 38444 字节");
-                }catch(EOFException e){throw new IOException(".eli 长度必须为 38444 字节");}
-                AssetProtocol.validateEli(payload);
-                ui.post(()->{if(closed)return;fileBusy=false;render(true);if(info==target)confirmPicture(kind,payload);});
-            }catch(Exception e){ui.post(()->{if(closed)return;fileBusy=false;render(true);
-                new AlertDialog.Builder(this).setTitle("ELI1 文件无效").setMessage(e.getMessage()).setPositiveButton("知道了",null).show();});}
+                byte[] payload=original!=null?original:ImageFormats.encodeEli(input);
+                Bitmap converted=bitmap(ImageFormats.decodeEli(payload));
+                ui.post(()->{if(closed){converted.recycle();return;}fileBusy=false;task="";refreshStatus();render(true);
+                    if(info==target&&pixels==input)confirmPicture(kind,payload,converted);else converted.recycle();});
+            }catch(Exception|OutOfMemoryError e){ui.post(()->{if(closed)return;fileBusy=false;onError("图片转换失败");});}
         });
     }
-    private void writeExport(Uri uri,byte[] payload){
+    private void writeExport(Uri uri,byte[] payload,boolean png){
         if(payload==null){Toast.makeText(this,"请重新回读后导出",Toast.LENGTH_LONG).show();return;}
         images.submit(()->{
             String message;
             try(OutputStream out=getContentResolver().openOutputStream(uri,"wt")){
-                if(out==null)throw new IOException();out.write(payload);message="文件已导出";
-            }catch(Exception e){message="导出失败，请重新回读后再试";}
+                if(out==null)throw new IOException();
+                if(png){
+                    short[] data=payload.length==AssetProtocol.ELI_LENGTH?ImageFormats.decodeEli(payload):ImageFormats.decodeRgb(payload);
+                    Bitmap image=bitmap(data);
+                    try{if(!image.compress(Bitmap.CompressFormat.PNG,100,out))throw new IOException("PNG 编码失败");}
+                    finally{image.recycle();}
+                }else out.write(payload);
+                message="文件已导出";
+            }catch(Exception|OutOfMemoryError e){message="导出失败，请重试";}
             final String result=message;ui.post(()->{if(!closed)Toast.makeText(this,result,Toast.LENGTH_LONG).show();});
         });
     }
     private void pickImage(){
         Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT);intent.addCategory(Intent.CATEGORY_OPENABLE);intent.setType("*/*");
-        intent.putExtra(Intent.EXTRA_MIME_TYPES,new String[]{"image/*","application/octet-stream"});
+        // 文件管理器可能把 .eli / .rgb565 标记为未知类型，不按 MIME 缩小范围。
         try{startActivityForResult(intent,PICK);}catch(Exception e){onError("找不到系统文件选择器");}
     }
     @Override protected void onActivityResult(int req,int result,Intent data){
@@ -503,10 +522,8 @@ public final class MainActivity extends Activity implements BleLink.Listener {
         // 系统定位设置通常返回 RESULT_CANCELED，即使开关已打开。
         if (req == ENABLE_LOCATION && isSystemLocationEnabled()) withBluetooth(1);
         if(req==PICK&&result==RESULT_OK&&data!=null&&data.getData()!=null){Uri uri=data.getData();previewFit=false;decode(uri,filename(uri));}
-        if(req==PICK_ELI){BleLink.Info target=eliTarget;eliTarget=null;
-            if(result==RESULT_OK&&data!=null&&data.getData()!=null)loadEli(data.getData(),target,eliPickKind);}
-        if(req==EXPORT){byte[] payload=exportData;exportData=null;
-            if(result==RESULT_OK&&data!=null&&data.getData()!=null)writeExport(data.getData(),payload);}
+        if(req==EXPORT){byte[] payload=exportData;boolean png=exportPng;exportData=null;
+            if(result==RESULT_OK&&data!=null&&data.getData()!=null)writeExport(data.getData(),payload,png);}
     }
     private String filename(Uri uri){
         try(Cursor c=getContentResolver().query(uri,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)){
@@ -517,17 +534,25 @@ public final class MainActivity extends Activity implements BleLink.Listener {
         final int gen=++imageGeneration;final boolean fit=previewFit;loading=true;render(true);
         images.submit(()->{
             try{
-                short[] data=name.toLowerCase(java.util.Locale.ROOT).endsWith(".rgb565")?readRaw(uri):readPicture(uri,fit);
-                ui.post(()->{if(closed||gen!=imageGeneration)return;loading=false;source=uri;imageName=name;setPixels(data);render(true);});
+                boolean eli=name.toLowerCase(java.util.Locale.ROOT).endsWith(".eli");
+                byte[] original=eli?readFixed(uri,AssetProtocol.ELI_LENGTH,"ELI1"):null;
+                short[] data=eli?ImageFormats.decodeEli(original):isPanelImage(name)
+                        ?ImageFormats.decodeRgb(readFixed(uri,320*240*2,"RGB565")):readPicture(uri,fit);
+                ui.post(()->{if(closed||gen!=imageGeneration)return;loading=false;source=uri;sourceEli=original;imageName=name;setPixels(data);render(true);});
             }catch(Exception|OutOfMemoryError e){ui.post(()->{if(closed||gen!=imageGeneration)return;loading=false;render(true);
                 new AlertDialog.Builder(this).setTitle("无法读取图片").setMessage(e.getMessage()!=null?e.getMessage():"图片太大或格式不支持").setPositiveButton("知道了",null).show();});}
         });
     }
-    private short[] readRaw(Uri uri) throws IOException{
-        short[] data=new short[320*240];try(DataInputStream in=new DataInputStream(new BufferedInputStream(getContentResolver().openInputStream(uri)))){
-            for(int i=0;i<data.length;i++){try{data[i]=in.readShort();}catch(EOFException e){throw new IOException("RGB565 文件应为 153600 字节，无文件头");}}
-            if(in.read()!=-1)throw new IOException("RGB565 文件应为 153600 字节，无文件头");
-        }return data;
+    private static boolean isPanelImage(String name){
+        String lower=name.toLowerCase(java.util.Locale.ROOT);return lower.endsWith(".eli")||lower.endsWith(".rgb565");
+    }
+    private byte[] readFixed(Uri uri,int length,String label) throws IOException{
+        byte[] data=new byte[length];
+        try(DataInputStream in=new DataInputStream(new BufferedInputStream(getContentResolver().openInputStream(uri)))){
+            in.readFully(data);
+            if(in.read()!=-1)throw new EOFException();
+        }catch(EOFException e){throw new IOException(label+" 文件应为 "+length+" 字节");}
+        return data;
     }
     private short[] readPicture(Uri uri,boolean fit) throws IOException{
         Bitmap input;
@@ -555,13 +580,13 @@ public final class MainActivity extends Activity implements BleLink.Listener {
         for(int i=0;i<data.length;i++){int v=argb[i];data[i]=(short)(((v>>8)&0xf800)|((v>>5)&0x07e0)|((v>>3)&31));}return data;
     }
     private void setPixels(short[] data){
-        pixels=data;int[] argb=new int[data.length];for(int i=0;i<data.length;i++){
-            int v=data[i]&65535;int r=(v>>11)&31,g=(v>>5)&63,b=v&31;argb[i]=0xff000000|((r<<3|r>>2)<<16)|((g<<2|g>>4)<<8)|(b<<3|b>>2);
-        }
-        preview=Bitmap.createBitmap(argb,320,240,Bitmap.Config.ARGB_8888);
+        pixels=data;preview=bitmap(data);
+    }
+    private static Bitmap bitmap(short[] data){
+        return Bitmap.createBitmap(ImageFormats.argb(data),320,240,Bitmap.Config.ARGB_8888);
     }
     private void loadDemo(){
-        ++imageGeneration;loading=false;source=null;imageName="示例画面";previewFit=false;
+        ++imageGeneration;loading=false;source=null;sourceEli=null;imageName="示例画面";previewFit=false;
         Bitmap b=Bitmap.createBitmap(320,240,Bitmap.Config.ARGB_8888);Canvas c=new Canvas(b);Paint p=new Paint(3);
         c.drawColor(FOREST);p.setColor(0xff41604a);p.setStrokeWidth(1);
         for(int x=15;x<320;x+=16)c.drawLine(x,0,x,240,p);for(int y=8;y<240;y+=16)c.drawLine(0,y,320,y,p);

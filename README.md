@@ -8,9 +8,9 @@
 
 1. 从 [GitHub Releases](https://github.com/Huang22333/esl-panel-android/releases/latest) 下载最新 APK。安装来源需获系统允许；安装包使用本地调试证书，不是通过应用商店分发的版本。
 2. 待板子启动画面结束，在「连接」页扫描并选择设备。Android 12+ 授予附近设备权限；Android 6–11 需要定位权限并打开系统定位。连接后核对板 ID。
-3. 「画面」页可以使用内置示例，或导入系统支持的图片与 153600 字节的无头 `.rgb565`（320×240，横屏逐行，大端）。普通图片可选择填满裁切或适应留边；透明像素叠在黑底。四色预览显示的是量化前的 RGB565 画面，不是上屏结果。
+3. 「画面」页可以使用内置示例，或导入系统支持的图片、无头 `.rgb565`（153600 字节，320×240 横屏逐行、大端）及 `.eli`。可把当前画面保存为 PNG；普通图片可选择填满裁切或适应留边，透明像素叠在黑底。四色预览显示的是量化前的 RGB565 画面，不是上屏结果。
 4. 「投送原色 / 投送四色」只改变当前屏幕，不写 Flash。「设备」页可改背光和 RGB 灯，或清空当前屏幕。
-5. 「资产」页按固件能力提供离线底图、ELI1 开机图、停留时长和广播名管理。RGB565 底图取自「画面」页，ELI1 从系统文件选择器导入无 Flash 记录头的 `.eli`。回读校验通过后可导出原始 `.rgb565` / `.eli`；时长和广播名显示在 App 中。每项操作按板子格式输入同一连接的屏显码（RGB 四位十进制；旧 ELI 十六位十六进制），结束后 App 会断开。
+5. 「资产」页按固件能力提供离线底图、ELI1 开机图、停留时长和广播名管理。写入时自动将当前画面转换为板端需要的 RGB565 或 16 色 ELI1，并显示写入预览。回读校验通过后可保存为 PNG，也可保留原始 `.rgb565` / `.eli`；时长和广播名显示在 App 中。每项操作按板子格式输入同一连接的屏显码（RGB 四位十进制；旧 ELI 十六位十六进制），结束后 App 会断开。
 6. 图片槽为单槽，开始擦除后不能恢复旧图，中断不支持续传。先试在线投送，并按需备份旧图，再写 Flash。广播名在下一次广播时生效；开机图及停留时间在下次开机时生效。
 
 ## 实现范围
@@ -29,7 +29,7 @@ Linux 下准备 JDK 17、Android SDK Platform 35、Build Tools 35.0.1、`zip`，
 export JAVA_HOME=/path/to/jdk17
 export ANDROID_SDK_ROOT=/path/to/android-sdk
 bash build.sh test   # 固定字节向量、端序/坐标、CRC、分片边界、Flash 事务
-bash build.sh        # 输出 build/ESL-Panel-v1.1.1.apk，并校验签名和对齐
+bash build.sh        # 输出 build/ESL-Panel-v1.2.0.apk，并校验签名和对齐
 ```
 
 默认将新生成的调试密钥保存在 `.toolchain/debug.jks`，不随源码分发。用同一密钥构建才能覆盖安装已有的同包名版本。需要自备签名时，设置 `ESL_SIGNING_KEYSTORE`、`ESL_SIGNING_ALIAS`、`ESL_SIGNING_STOREPASS`，可选 `ESL_SIGNING_KEYPASS`。
